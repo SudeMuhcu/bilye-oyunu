@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Bilye Arenası</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<style>
+:root{color-scheme:dark;--bg1:#0b0a2b;--bg2:#2b1163;--fg:#f4f1ff;--mut:#b7aee6;--panel:rgba(255,255,255,.09);--accent:#ffd166;--btn:#7c3aed;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:radial-gradient(ellipse at 50% 0%,var(--bg2),var(--bg1) 70%);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none}
+#app{height:100%;display:flex;flex-direction:column;align-items:center;padding:8px}
+#hud{width:100%;max-width:560px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:center}
+.stat{background:var(--panel);border-radius:10px;padding:4px 10px;text-align:center;min-width:64px}
+.stat small{display:block;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
+.stat b{font-size:18px;color:var(--accent)}
+button{font:inherit;font-weight:700;color:#fff;background:var(--btn);border:0;border-radius:10px;padding:8px 14px;cursor:pointer;box-shadow:0 3px 0 rgba(0,0,0,.35)}
+button:active{transform:translateY(2px);box-shadow:none}
+#stage{flex:1;min-height:0;width:100%;display:flex;align-items:center;justify-content:center;margin-top:6px}
+#box{position:relative}
+canvas{display:block;border-radius:16px;touch-action:none;cursor:crosshair;background:rgba(10,8,40,.55);box-shadow:0 0 0 2px rgba(255,255,255,.12),0 10px 40px rgba(0,0,0,.5)}
+#ov{position:absolute;inset:0;border-radius:16px;background:rgba(8,6,32,.82);display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center}
+#ov h2{margin:0;font-size:34px;letter-spacing:.04em}
+#ov p{margin:0;color:var(--mut)}
+#ov b{color:var(--accent)}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="hud">
+    <div class="stat"><small>Puan</small><b id="sc">0</b></div>
+    <div class="stat"><small>Seviye</small><b id="lv">1</b></div>
+    <div class="stat"><small>Patlayan</small><b id="po">0</b></div>
+    <div class="stat"><small>Rekor</small><b id="bs">0</b></div>
+    <button id="bp">Duraklat</button>
+    <button id="br">Yeniden</button>
+  </div>
+  <div id="stage"><div id="box"><canvas id="cv"></canvas><div id="ov"></div></div></div>
+</div>
+<script>
+(() => {
+  "use strict";
+  /* ---------- Sabitler ---------- */
+  const W = 500, H = 720, R = 20, RH = R * Math.sqrt(3), COLS = 12;
+  const LINE = H - 120, SX = W / 2, SY = H - 55, SPEED = 15;
+  const COLORS = ["#ff3b4e", "#3b82ff", "#ffd21f", "#2ecc71", "#a855f7", "#ff8a1f"];
+  const $ = id => document.getElementById(id);
+  const cv = $("cv"), ctx = cv.getContext("2d"), ov = $("ov");
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  cv.width = W * dpr; cv.height = H * dpr;
+
+  /* ---------- Kayıt (LocalStorage) ---------- */
+  const store = {
+    get() { try { return +localStorage.getItem("bilye-arenasi-rekor") || 0; } catch (e) { return 0; } },
+    set(v) { try { localStorage.setItem("bilye-arenasi-rekor", String(v)); } catch (e) {} }
+  };
+
+  /* ---------- Bilye görselleri (3B görünüm) ---------- */
+  const sprites = COLORS.map(c => {
+    const s = document.createElement("canvas"); s.width = s.height = R * 4;
+    const g = s.getContext("2d"); g.scale(2, 2);
+    g.fillStyle = c; g.beginPath(); g.arc(R, R, R - 1, 0, 7); g.fill();
+    const d = g.createRadialGradient(R * .7, R * .65, R * .1, R, R, R);
+    d.addColorStop(0, "rgba(255,255,255,.55)"); d.addColorStop(.35, "rgba(255,255,255,0)"); d.addColorStop(1, "rgba(0,0,0,.5)");
+    g.fillStyle = d; g.beginPath(); g.arc(R, R, R - 1, 0, 7); g.fill();
+    g.strokeStyle = "rgba(255,255,255,.3)"; g.lineWidth = 1; g.stroke();
+    g.fillStyle = "rgba(255,255,255,.85)"; g.beginPath(); g.ellipse(R * .64, R * .55, R * .22, R * .12, -.6, 0, 7); g.fill();
+    return s;
+  });
+  const drawBall = (x, y, c, a = 1) => { ctx.globalAlpha = a; ctx.drawImage(sprites[c], x - R, y - R, R * 2, R * 2); ctx.globalAlpha = 1; };
+
+  /* ---------- Durum ---------- */
+  let grid, parity, shot, cur, next, score, popped, level, best, state, rowTimer, angle = -Math.PI / 2;
+  let particles, falling, pops;
+
+  const level2 = () => 1 + Math.floor(score / 500);
+  const colorCount = () => Math.min(6, 3 + level);
+  const interval = () => Math.max(3000, 11000 - (level - 1) * 1400);
+  const cellPos = (r, c) => ({ x: R + c * 2 * R + ((r + parity) & 1) * R, y: R + r * RH });
+  const at = (r, c) => (grid[r] ? grid[r][c] : null) ?? null;
+
+  function neighbors(r, c) {
+    const o = (r + parity) & 1, res = [[r, c - 1], [r, c + 1]];
+    const dc = o ? [0, 1] : [-1, 0];
+    for (const dr of [-1, 1]) for (const d of dc) res.push([r + dr, c + d]);
+    return res.filter(([a, b]) => a >= 0 && b >= 0 && b < COLS && a < grid.length);
+  }
+  function each(fn) { grid.forEach((row, r) => row.forEach((v, c) => { if (v !== null) fn(r, c, v); })); }
+
+  /* ---------- Oyun kurulumu ---------- */
+  function newRow() {
+    const row = []; const n = colorCount();
+    for (let c = 0; c < COLS; c++) row.push(c > 0 && Math.random() < .35 ? row[c - 1] : Math.floor(Math.random() * n));
+    return row;
+  }
+  function pickColor() {
+    const present = new Set(); each((r, c, v) => present.add(v));
+    const arr = present.size ? [...present] : Array.from({ length: colorCount() }, (_, i) => i);
+    return arr[Math.floor(Math.random() * arr.length)];
+  }
+  function init() {
+    grid = []; parity = 0; shot = null; score = 0; popped = 0; level = 1; rowTimer = 0;
+    particles = []; falling = []; pops = []; best = store.get(); state = "play";
+    for (let i = 0; i < 6; i++) grid.push(newRow());
+    cur = pickColor(); next = pickColor();
+    ov.style.display = "none"; $("bp").textContent = "Duraklat";
+  }
+
+  /* ---------- Satır ekleme & oyun sonu ---------- */
+  function addRow() { grid.unshift(newRow()); parity ^= 1; checkOver(); }
+  function checkOver() {
+    let over = false; each(r => { if (r * RH + R * 2 >= LINE) over = true; });
+    if (over) gameOver();
+  }
+  function gameOver() {
+    state = "over"; if (score > best) { best = score; store.set(best); }
+    showOv(`<h2>Game Over</h2><p>Puan: <b>${score}</b> · Seviye: <b>${level}</b></p><p>En yüksek skor: <b>${best}</b></p><button id="ag">Tekrar Oyna</button>`);
+    $("ag").onclick = init;
+  }
+  function showOv(html) { ov.innerHTML = html; ov.style.display = "flex"; }
+
+  /* ---------- Atış ve yerleşme ---------- */
+  function aimAt(e) {
+    const rc = cv.getBoundingClientRect();
+    const x = (e.clientX - rc.left) / rc.width * W, y = (e.clientY - rc.top) / rc.height * H;
+    angle = Math.max(-Math.PI + .12, Math.min(-.12, Math.atan2(y - SY, x - SX)));
+  }
+  function fire() {
+    if (state !== "play" || shot) return;
+    shot = { x: SX, y: SY, ux: Math.cos(angle), uy: Math.sin(angle), c: cur };
+  }
+  function hits(x, y) {
+    if (y <= R) return true;
+    const lim = (R * 1.85) ** 2; let h = false;
+    each((r, c) => { const p = cellPos(r, c); if ((p.x - x) ** 2 + (p.y - y) ** 2 < lim) h = true; });
+    return h;
+  }
+  function stick() {
+    const r0 = Math.round((shot.y - R) / RH); let best = null, bd = 1e9;
+    for (let r = Math.max(0, r0 - 1); r <= r0 + 1; r++) for (let c = 0; c < COLS; c++) {
+      if (at(r, c) !== null) continue;
+      const p = cellPos(r, c), d = (p.x - shot.x) ** 2 + (p.y - shot.y) ** 2;
+      if (d < bd) { bd = d; best = [r, c]; }
+    }
+    const [r, c] = best;
+    while (grid.length <= r) grid.push(Array(COLS).fill(null));
+    grid[r][c] = shot.c; const col = shot.c; shot = null;
+    resolve(r, c, col);
+    cur = next; next = pickColor();
+  }
+  function flood(r, c, test) {
+    const seen = new Set([r + "," + c]), q = [[r, c]], out = [];
+    while (q.length) {
+      const [a, b] = q.pop(); out.push([a, b]);
+      for (const [x, y] of neighbors(a, b)) {
+        const k = x + "," + y;
+        if (!seen.has(k) && at(x, y) !== null && test(at(x, y))) { seen.add(k); q.push([x, y]); }
+      }
+    }
+    return out;
+  }
+  function resolve(r, c, col) {
+    const group = flood(r, c, v => v === col);
+    if (group.length >= 3) {
+      const n = group.length, bonus = (n - 3) * 10;
+      group.forEach(([a, b]) => burst(a, b, col));
+      score += n * 10 + bonus; popped += n;
+      popup(cellPos(r, c).x, cellPos(r, c).y, "+" + (n * 10 + bonus) + (bonus ? " Kombo!" : ""));
+      // Bağlantısı kopan bilyeler düşer
+      const linked = new Set();
+      grid.length && grid[0].forEach((v, cc) => { if (v !== null && !linked.has("0," + cc)) flood(0, cc, () => true).forEach(([a, b]) => linked.add(a + "," + b)); });
+      let drop = 0;
+      each((a, b, v) => { if (!linked.has(a + "," + b)) { const p = cellPos(a, b); falling.push({ x: p.x, y: p.y, vx: (Math.random() - .5) * 3, vy: -2 - Math.random() * 2, c: v }); grid[a][b] = null; drop++; } });
+      if (drop) { score += drop * 10; popped += drop; popup(W / 2, 200, "+" + drop * 10 + " Düşen bilyeler"); }
+      while (grid.length && grid[grid.length - 1].every(v => v === null)) grid.pop();
+      if (!grid.length) { score += 100; popup(W / 2, 250, "Temizlendi! +100"); for (let i = 0; i < 4; i++) addRow(); }
+      const nl = level2(); if (nl > level) { level = nl; popup(W / 2, 320, "Seviye " + level + "!"); }
+    }
+    checkOver();
+  }
+
+  /* ---------- Efektler ---------- */
+  function burst(r, c, col) {
+    const p = cellPos(r, c); grid[r][c] = null;
+    for (let i = 0; i < 10; i++) {
+      const a = Math.random() * 6.283, s = 1 + Math.random() * 4;
+      particles.push({ x: p.x, y: p.y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 1, col: COLORS[col], sz: 2 + Math.random() * 3 });
+    }
+  }
+  function popup(x, y, t) { pops.push({ x, y, t, age: 0 }); }
+
+  /* ---------- Güncelleme ---------- */
+  function update(dt) {
+    rowTimer += dt * 1000;
+    if (rowTimer >= interval()) { rowTimer = 0; addRow(); if (state !== "play") return; }
+    if (shot) {
+      const dist = SPEED * dt * 60, n = Math.ceil(dist / 4), ds = dist / n;
+      for (let i = 0; i < n && shot; i++) {
+        shot.x += shot.ux * ds; shot.y += shot.uy * ds;
+        if (shot.x < R) { shot.x = R; shot.ux *= -1; } else if (shot.x > W - R) { shot.x = W - R; shot.ux *= -1; }
+        if (hits(shot.x, shot.y)) stick();
+        if (state !== "play") return;
+      }
+    }
+  }
+  function updateFx(dt) {
+    const k = dt * 60;
+    particles.forEach(p => { p.x += p.vx * k; p.y += p.vy * k; p.vy += .12 * k; p.life -= .03 * k; });
+    particles = particles.filter(p => p.life > 0);
+    falling.forEach(f => { f.x += f.vx * k; f.y += f.vy * k; f.vy += .5 * k; });
+    falling = falling.filter(f => f.y < H + R);
+    pops.forEach(p => p.age += dt); pops = pops.filter(p => p.age < 1.2);
+  }
+
+  /* ---------- Çizim ---------- */
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    each((r, c, v) => { const p = cellPos(r, c); drawBall(p.x, p.y, v); });
+    // tehlike çizgisi
+    ctx.setLineDash([8, 8]); ctx.strokeStyle = "rgba(255,80,110,.7)"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, LINE); ctx.lineTo(W, LINE); ctx.stroke(); ctx.setLineDash([]);
+    // satır zamanlayıcı
+    const pr = rowTimer / interval();
+    ctx.fillStyle = pr > .8 ? "#ff4d6d" : "#ffd166"; ctx.fillRect(0, 0, W * pr, 5);
+    // nişan çizgisi
+    if (state === "play" && !shot) {
+      let x = SX, y = SY, ux = Math.cos(angle), uy = Math.sin(angle);
+      for (let i = 0; i < 300; i++) {
+        x += ux * 6; y += uy * 6;
+        if (x < R) { x = R; ux *= -1; } else if (x > W - R) { x = W - R; ux *= -1; }
+        if (hits(x, y)) break;
+        if (i % 3 === 0) { ctx.fillStyle = "rgba(255,255,255,.55)"; ctx.beginPath(); ctx.arc(x, y, 2.2, 0, 7); ctx.fill(); }
+      }
+    }
+    // top / fırlatıcı
+    ctx.save(); ctx.translate(SX, SY); ctx.rotate(angle + Math.PI / 2);
+    ctx.fillStyle = "#5b3fd1"; ctx.fillRect(-9, -R - 22, 18, 36); ctx.fillStyle = "#8b6cff"; ctx.fillRect(-9, -R - 22, 18, 6); ctx.restore();
+    ctx.fillStyle = "#34248f"; ctx.beginPath(); ctx.arc(SX, SY, R + 10, 0, 7); ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,.25)"; ctx.lineWidth = 2; ctx.stroke();
+    if (!shot && cur !== null) drawBall(SX, SY, cur);
+    if (shot) drawBall(shot.x, shot.y, shot.c);
+    // sıradaki bilye
+    ctx.fillStyle = "rgba(255,255,255,.7)"; ctx.font = "bold 12px system-ui"; ctx.textAlign = "center";
+    ctx.fillText("Sıradaki", SX + 110, SY - 26); drawBall(SX + 110, SY, next);
+    // efektler
+    falling.forEach(f => drawBall(f.x, f.y, f.c));
+    particles.forEach(p => { ctx.globalAlpha = Math.max(0, p.life); ctx.fillStyle = p.col; ctx.beginPath(); ctx.arc(p.x, p.y, p.sz, 0, 7); ctx.fill(); });
+    ctx.globalAlpha = 1;
+    pops.forEach(p => { ctx.globalAlpha = 1 - p.age / 1.2; ctx.fillStyle = "#ffd166"; ctx.font = "bold 20px system-ui"; ctx.fillText(p.t, p.x, p.y - p.age * 40); });
+    ctx.globalAlpha = 1;
+    // HUD
+    $("sc").textContent = score; $("lv").textContent = level; $("po").textContent = popped; $("bs").textContent = Math.max(best, score);
+  }
+
+  /* ---------- Döngü ---------- */
+  let last = performance.now();
+  function loop(t) {
+    const dt = Math.min(.05, (t - last) / 1000); last = t;
+    if (state === "play") update(dt);
+    updateFx(dt); draw(); requestAnimationFrame(loop);
+  }
+
+  /* ---------- Kontroller ---------- */
+  cv.addEventListener("pointermove", aimAt);
+  cv.addEventListener("pointerdown", e => { aimAt(e); if (e.pointerType === "mouse" && e.button === 0) fire(); });
+  cv.addEventListener("pointerup", e => { if (e.pointerType !== "mouse") fire(); });
+  function togglePause() {
+    if (state === "play") {
+      state = "pause"; $("bp").textContent = "Devam";
+      showOv(`<h2>Duraklatıldı</h2><button id="rs">Devam Et</button>`); $("rs").onclick = togglePause;
+    } else if (state === "pause") { state = "play"; $("bp").textContent = "Duraklat"; ov.style.display = "none"; }
+  }
+  $("bp").onclick = togglePause;
+  $("br").onclick = init;
+  window.addEventListener("keydown", e => { if (e.key === "p" || e.key === "P") togglePause(); });
+
+  /* ---------- Ölçekleme ---------- */
+  function fit() {
+    const r = $("stage").getBoundingClientRect(), s = Math.min(r.width / W, r.height / H);
+    const w = Math.max(100, W * s), h = Math.max(100, H * s);
+    cv.style.width = w + "px"; cv.style.height = h + "px";
+  }
+  window.addEventListener("resize", fit); fit();
+
+  init(); requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
